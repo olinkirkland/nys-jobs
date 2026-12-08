@@ -2,12 +2,12 @@ import axios from 'axios';
 import * as cheerio from 'cheerio';
 import { createHash } from 'crypto';
 import ProgressBar from 'progress';
+import { extractJobData } from './ai/ai-parser';
 import humanReadableAgenciesJson from './assets/human-readable-agencies.json';
-import sql from './database/db';
+import db from './database/db';
 import { createJob, deleteJob } from './database/db-helpers';
 import { Job } from './job';
 import { fetchJobDataFromURL } from './web-scraper';
-import { extractJobData } from './ai/ai-parser';
 
 /**
  * Get the latest RSS feed, update the database based on the RSS feed
@@ -71,7 +71,7 @@ export async function updateJobSummariesFromRSS() {
         width: 36
     });
 
-    const existingJobs = await sql`SELECT id, summaryHash FROM jobs`;
+    const existingJobs = db.prepare('SELECT id, summaryhash FROM jobs').all() as { id: number; summaryhash: string }[];
     const existingJobsMap = new Map(existingJobs.map((j) => [j.id, j.summaryhash]));
     for (const rssJobSummary of rssJobSummariesFiltered) {
         bar.tick();
@@ -100,7 +100,7 @@ export async function updateJobSummariesFromRSS() {
  * Fetch the websites for jobs that don't have a lastScraped value
  */
 export async function updateJobDetailsFromWebsites() {
-    const rows = await sql`SELECT * FROM jobs WHERE lastScraped IS NULL`;
+    const rows = db.prepare('SELECT * FROM jobs WHERE lastscraped IS NULL').all() as any[];
     console.log(`Updating ${rows.length} job details from websites...`);
     for (const row of rows) {
         console.log(`↪ Scraping ${row.id}`);
@@ -124,20 +124,25 @@ export async function updateHumanReadableDetails() {
 }
 
 async function updateHumanReadableAgencies() {
-    const rows = await sql`
+    const rows = db
+        .prepare(
+            `
         SELECT * FROM jobs
-        WHERE humanReadableAgency IS NULL
-        AND agency IS NOT NULL`;
+        WHERE humanreadableagency IS NULL
+        AND agency IS NOT NULL`
+        )
+        .all() as any[];
     for (const row of rows) {
         const { id, agency } = row;
         const humanReadableAgency = humanReadableAgenciesJson.find(
             (a) => a.match.toLowerCase() === agency.toLowerCase()
         );
         if (humanReadableAgency) {
-            await sql`UPDATE jobs
-              SET humanReadableAgency = ${humanReadableAgency.name}
-              WHERE id = ${id}
-              `;
+            db.prepare(
+                `UPDATE jobs
+              SET humanreadableagency = ?
+              WHERE id = ?`
+            ).run(humanReadableAgency.name, id);
         }
     }
 }
@@ -146,13 +151,19 @@ export async function updateAIParsedDetails() {
     const countyFilter = process.env.AI_COUNTY_FILTER?.split(',').map((c) => c.toLowerCase().trim()) || [];
     if (!countyFilter.length) return;
     // Get all jobs that fit the county filter. Ignore case. They must also not have humanReadableExtractedData yet, and must not be past the deadline date
-    const rows = await sql`
+    const placeholders = countyFilter.map(() => '?').join(', ');
+    const nowIso = new Date().toISOString();
+    const rows = db
+        .prepare(
+            `
         SELECT *
         FROM jobs
-        WHERE humanReadableExtractedData IS NULL
-        AND (deadlineDate IS NULL OR deadlineDate >= NOW())
-        AND LOWER(county) IN ${sql(countyFilter)}
-    `;
+        WHERE humanreadableextracteddata IS NULL
+        AND (deadlinedate IS NULL OR deadlinedate >= ?)
+        AND LOWER(county) IN (${placeholders})
+    `
+        )
+        .all(nowIso, ...countyFilter) as any[];
 
     const countyCounts: { [key: string]: number } = {};
     for (const row of rows) {
@@ -268,9 +279,20 @@ export function createFromDatabaseObject(dbJob: any): Partial<Job> {
     job.contactZip = dbJob.contactzip;
     job.notesOnApplying = dbJob.notesonapplying;
 
+    // Misc
+    job.lastScraped = dbJob.lastscraped ? new Date(dbJob.lastscraped) : undefined;
+
     // Human Readable
     job.humanReadableAgency = dbJob.humanreadableagency;
-    job.humanReadableExtractedData = dbJob.humanreadableextracteddata;
+    if (typeof dbJob.humanreadableextracteddata === 'string') {
+        try {
+            job.humanReadableExtractedData = JSON.parse(dbJob.humanreadableextracteddata);
+        } catch {
+            job.humanReadableExtractedData = dbJob.humanreadableextracteddata;
+        }
+    } else {
+        job.humanReadableExtractedData = dbJob.humanreadableextracteddata;
+    }
 
     return job;
 }

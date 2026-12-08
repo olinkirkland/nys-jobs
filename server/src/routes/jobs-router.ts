@@ -1,4 +1,4 @@
-import sql from '@/database/db';
+import db from '@/database/db';
 import { createFromDatabaseObject } from '@/job-helpers';
 import { Router } from 'express';
 
@@ -11,9 +11,8 @@ const router = Router();
  */
 
 router.get('/', async (req, res) => {
-    // Placeholder: Return most recent 20 jobs that have humanReadableExtractedData
-    const dbJobs =
-        await sql`SELECT * FROM jobs WHERE humanreadableextracteddata IS NOT NULL ORDER BY publishdate DESC`;
+    const dbJobs = db.prepare('SELECT * FROM jobs ORDER BY publishdate DESC').all();
+    console.log(dbJobs.length);
     const jobs = dbJobs.map((dbJob) => {
         return createFromDatabaseObject(dbJob);
     });
